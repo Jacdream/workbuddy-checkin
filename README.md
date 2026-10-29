@@ -2,16 +2,20 @@
 
 一套完整的自动签到方案：**开机自动领** + **关机也能领**（GitHub 云端）。
 
-## 当前状态：已全部部署并验证通过（2026-10-29）
+## 当前状态：已部署并加固（2026-10-29）
 
 | 项目 | 状态 |
 |---|---|
-| 本机计划任务 | ✅ `WorkBuddy签到-登录时`、`WorkBuddy签到-每日 09:30` 已注册，实测结果码 0 |
+| 本机计划任务 | ✅ `WorkBuddy签到-登录时`、`WorkBuddy签到-每日 09:30`，实测结果码 0 |
 | GitHub 私有仓库 | ✅ https://github.com/Jacdream/workbuddy-checkin |
-| Actions 定时工作流 | ✅ active，北京时间每天 09:30（cron `30 1 * * *`） |
-| Secret `WB_TOKEN` | ✅ 已写入，并已实测通过自动续期脚本刷新 |
-| 云端首次运行 | ✅ success — https://github.com/Jacdream/workbuddy-checkin/actions |
+| Actions 定时 | ✅ 每天 **3 个时间点**兜底：北京 09:13 / 12:13 / 20:13 |
+| Secret `WB_TOKEN` | ✅ 已写入，续期实测通过 |
+| 云端运行 | ✅ 连续 3 次 success |
 | 本机签到实测 | ✅ 连续 4 天，今日 +100 积分 |
+
+> 为什么是 3 个时间点：GitHub 的 `schedule` 是「尽力而为」，高负载时可能延迟 5~30 分钟，
+> 甚至整天直接跳过且不报错。脚本是幂等的（先查后签），多跑几次只多花 20 秒机器时间，
+> 却能把漏签概率压到接近 0。分钟数刻意避开 00/30（整点与半点是最拥挤的时段）。
 
 ---
 
@@ -19,99 +23,95 @@
 
 | 步骤 | 说明 |
 |---|---|
-| 1 | 拿到你本机已登录的 accessToken（不写死、不用手抄） |
+| 1 | 拿到本机已登录的 accessToken（不写死、不用手抄） |
 | 2 | 先查签到状态：今天已签 → 直接退出，绝不重复提交 |
 | 3 | 未签 → 调用官方签到接口，领取当日积分 |
-| 4 | 结果写日志：`C:\Users\daier\AppData\Local\wbcheckin\checkin.log` |
+| 4 | 结果写两份日志：`checkin.log`（签到）+ `run_all.log`（整条链路诊断） |
 
-安全护栏（写在代码里，不是口头承诺）：
+安全护栏（写在代码里）：
 
-- **接口白名单**：只允许访问 `/v2/billing/meter/checkin-activity-status` 和 `/v2/billing/meter/daily-checkin` 两个地址。
-- **扣分黑名单**：URL 命中 `consume / deduct / pay / redeem / order / purchase / refund / transfer` 直接拒绝——这个脚本物理上不可能花你的积分。
+- **接口白名单**：只允许访问 `/v2/billing/meter/checkin-activity-status` 和 `/v2/billing/meter/daily-checkin`。
+- **扣分黑名单**：URL 命中 `consume / deduct / pay / redeem / order / purchase / refund / transfer` 直接拒绝——物理上不可能花掉积分。
 - **幂等**：先查后签，重复运行无副作用。
-- **凭据本地加密**：token 缓存用 Windows DPAPI 加密（`token.bin`），换用户/换机器解不开。
-- **纯标准库**：签到主流程零第三方依赖（只有推送 GitHub Secret 用到 PyNaCl）。
+- **凭据本地加密**：WorkBuddy token 与 GitHub 令牌都用 Windows DPAPI 加密存本地，换用户/换机器解不开。
+- **纯标准库**：签到主流程零第三方依赖（仅推送 Secret 用到 PyNaCl）。
 
 ---
 
 ## 方案一：开机自动领取（已生效）
 
-两个 Windows 计划任务（用 `pythonw.exe` 静默运行，不弹黑框），执行的是 `run_all.py`：
+两个 Windows 计划任务（`pythonw.exe` 静默运行，不弹黑框），执行 `run_all.py`：
 
-| 任务名 | 触发时机 | 实际动作 |
+| 任务名 | 触发时机 | 动作 |
 |---|---|---|
-| `WorkBuddy签到-登录时` | 登录 Windows 后 1 分钟 | 本机签到 + 把新 token 推给 GitHub |
-| `WorkBuddy签到-每日` | 每天 09:30，错过时间自动补跑 | 同上 |
+| `WorkBuddy签到-登录时` | 登录后 1 分钟 | 本机签到 + 续期 GitHub Secret |
+| `WorkBuddy签到-每日` | 每天 09:30，错过自动补跑 | 同上 |
 
-验证 / 手动跑一次：
-
-```powershell
-Start-ScheduledTask -TaskName 'WorkBuddy签到-每日'
-Get-Content "$env:LOCALAPPDATA\wbcheckin\checkin.log" -Tail 5
-```
-
-卸载（恢复原状）：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install_tasks.ps1 -Uninstall
-```
+- Python 解释器路径**自动探测**（取 `~/.workbuddy/binaries/python/versions` 下最高版本），WorkBuddy 升级换版本也不会失效。
+- 手动跑：`Start-ScheduledTask -TaskName 'WorkBuddy签到-每日'`
+- 看日志：`Get-Content "$env:LOCALAPPDATA\wbcheckin\run_all.log" -Tail 10`
+- 卸载：`powershell -ExecutionPolicy Bypass -File .\install_tasks.ps1 -Uninstall`
 
 ---
 
 ## 方案二：关机也能领（GitHub Actions，已部署）
 
-GitHub 的服务器每天北京时间 09:30 替你调一次签到接口。电脑关着、断网、出差都不影响。
+### token 自动续期机制
 
-### token 为什么会自动续期
-
-登录态 JWT 约 30 天过期。设计上做了自愈：
+登录态 JWT 约 30 天过期，所以设计成自愈：
 
 ```
-每次开机/每天 09:30  →  本机签到  →  用 PyNaCl sealed box 加密当前 token
-                                   →  PUT 到仓库 Actions Secret（WB_TOKEN）
-GitHub 每天 09:30    →  读 Secret  →  签到
+每次开机 / 每天 09:30  →  本机签到  →  PyNaCl sealed box 加密当前 token
+                                    →  PUT 到仓库 Actions Secret（WB_TOKEN）
+GitHub 每天 3 个时间点  →  读 Secret  →  签到（幂等，重复跑自动跳过）
 ```
 
-只要**每 30 天内开过一次机**，云端凭据就一直是新鲜的，签到永不断。
+只要**每 30 天内开过一次机**，云端凭据就一直是新鲜的。
 
-> 本机环境变量 `GH_PAT` / `GH_REPO` 已设好，所以这条链路是全自动的。
+### GitHub 凭据管理
 
-### 日常维护清单
+令牌**不再放环境变量**（同用户任何进程都能读），改存 DPAPI 加密文件：
+
+```powershell
+python gh_creds.py --pat <令牌> --repo owner/repo   # 保存
+python gh_creds.py --show                            # 只看仓库名，不显示令牌
+python gh_creds.py --clear                           # 删除
+```
+
+### 维护清单
 
 | 场景 | 要做的事 |
 |---|---|
-| 什么都不做 | 正常开机即可，全自动 |
-| 想改云端签到时间 | 改 `checkin.yml` 的 cron（GitHub 用 UTC，北京时间减 8 小时；`09:30 北京` = `30 1 * * *`） |
-| 想立即跑一次 | 仓库 `Actions` → `WorkBuddy 每日签到` → `Run workflow` |
-| 令牌到期/想换令牌 | https://github.com/settings/tokens 新建，然后更新 `GH_PAT` 环境变量 |
-| 超过 30 天没开机 | 云端会 401 失败，开机后跑一次 `run_all.py` 即恢复 |
-| 彻底停用 | 本机跑 `install_tasks.ps1 -Uninstall`；GitHub 删仓库或禁用工作流 |
+| 日常 | 正常开机即可，全自动 |
+| 改签到时间 | 改 `checkin.yml` 的 cron（UTC，北京时间 −8h；`09:13 北京` = `13 1 * * *`） |
+| 立即跑一次 | 仓库 `Actions` → `WorkBuddy 每日签到` → `Run workflow` |
+| 换令牌 | 新建 PAT，再 `python gh_creds.py --pat <新令牌> --repo <仓库>` |
+| 超 30 天没开机 | 云端 401（GitHub 会发失败邮件），开机跑一次 `run_all.py` 即恢复 |
+| 彻底停用 | 本机 `install_tasks.ps1 -Uninstall`；GitHub 删仓库或 Disable workflow |
 
-### 重新部署（换账号 / 换机器时）
+### 重新部署
 
 ```powershell
 python deploy_github.py --pat <repo+workflow 权限的令牌>
 ```
 
-脚本会：建私有仓库 → 上传全部文件 → 写 Secret → 触发一次并等结果。
-
 ---
 
-## 排错
+## 已知风险与边界（重要）
 
-| 现象 | 原因 / 处理 |
-|---|---|
-| 退出码 2，提示"没拿到有效登录凭据" | WorkBuddy 客户端没运行或没登录。打开登录后再跑 |
-| HTTP 401 | token 过期，客户端重新登录一次（本机会自动重新取） |
-| `今天已签到，请明天再来`（code 10001） | 正常，脚本当成功处理 |
-| 计划任务结果码非 0 | 客户端升级导致 python 路径变化时，用 `-Python` 参数重装任务 |
-| Actions 报 401 | Secret 里的 token 过期了，本机跑一次 `run_all.py` 续期 |
+这些是这个方案真实的软肋，按影响排序：
 
-查看日志：
-
-```powershell
-Get-Content "$env:LOCALAPPDATA\wbcheckin\checkin.log" -Tail 20
-```
+| # | 风险 | 影响 | 现状 / 缓解 |
+|---|---|---|---|
+| 1 | GitHub cron 延迟或跳跑 | 当天可能没跑 | 已用 3 个时间点兜底 + 幂等；仍非 100% 保证 |
+| 2 | token 约 30 天过期 | 云端 401 | 每次开机自动续期；超 30 天不开机会断 |
+| 3 | 客户端升级改内存结构 | 本机抓不到 token | 靠缓存（30 天）顶住；真失效表现为退出码 2，需适配 |
+| 4 | 客户端未登录 | 无有效凭据 | 重登一次即可恢复 |
+| 5 | 安全软件拦内存读取 | 抓取失败 | 只读、仅本进程所属用户；被拦截时退回缓存 |
+| 6 | PAT 泄露 | 可改 workflow 窃 token | 已迁到 DPAPI；令牌曾在对话中明文出现，建议轮换一次 |
+| 7 | 平台风控 / 条款 | 理论上有判定违规风险 | 脚本只做「查状态 + 签到」，无扣分、无批量、无多账号 |
+| 8 | Actions 额度 | 私有仓库消耗免费分钟 | 约 45 分钟/月，免费额度 2000 分钟/月，可忽略 |
+| 9 | 本地失败无主动告警 | 可能几天后才发现 | 看 `run_all.log`；云端失败 GitHub 默认会发邮件 |
 
 ---
 
@@ -120,24 +120,17 @@ Get-Content "$env:LOCALAPPDATA\wbcheckin\checkin.log" -Tail 20
 | 文件 | 作用 |
 |---|---|
 | `wb_checkin.py` | 主程序：取凭据 → 查状态 → 签到（幂等 + 白名单） |
-| `run_all.py` | 计划任务入口：本机签到 + 推送 token 续期 |
-| `harvest_token.py` | 从运行中的客户端进程内存读取当前 token（只读、仅本机） |
-| `install_tasks.ps1` | 注册 / 卸载 Windows 计划任务（方案一） |
-| `push_token_to_github.py` | 把最新 token 加密写入 GitHub Actions Secret |
-| `deploy_github.py` | 一键部署到 GitHub（建库 + 上传 + 写 Secret + 触发验证） |
-| `.github/workflows/checkin.yml` | GitHub Actions 每日定时签到（方案二） |
-
----
-
-## 安全提示
-
-- 仓库是 **Private**，Secret 里只放 token，不放账号密码。
-- `GH_PAT` 存在本机用户环境变量里（不会上传仓库）；如果电脑多人共用，建议用完删掉该变量，改为手动续期。
-- 令牌如曾在任何对话/截图里明文出现过，建议部署稳定后到 https://github.com/settings/tokens 轮换一次。
+| `run_all.py` | 计划任务入口：签到 + 续期，并记录链路诊断日志 |
+| `harvest_token.py` | 从运行中的客户端进程内存读取 token（只读、仅本机） |
+| `gh_creds.py` | GitHub 令牌的 DPAPI 加密存取 |
+| `install_tasks.ps1` | 注册 / 卸载计划任务，自动探测 Python 路径 |
+| `push_token_to_github.py` | 把最新 token 加密写入 Actions Secret |
+| `deploy_github.py` | 一键部署：建库 + 上传 + 写 Secret + 触发验证 |
+| `.github/workflows/checkin.yml` | 云端定时签到 |
 
 ---
 
 ## 边界声明
 
-本项目只操作**你自己的账号**，等价于"到点了替你点一下签到按钮"。
+只操作**你自己的账号**，等价于"到点了替你点一下签到按钮"。
 请勿用于多账号刷分或代签他人账号；使用即表示你接受平台服务条款。
