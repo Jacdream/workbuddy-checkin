@@ -60,9 +60,17 @@ def main() -> int:
     ap.add_argument('--pat', default=os.environ.get('GH_PAT', ''), help='GitHub 令牌')
     args = ap.parse_args()
 
-    if not args.repo or not args.pat:
-        print('未配置 GH_REPO / GH_PAT，跳过推送（本地签到不受影响）。')
-        print('想启用"关机也能领"，见 README 的「方案二」。')
+    repo, pat = args.repo, args.pat
+    if not repo or not pat:
+        # 退回本地 DPAPI 加密凭据（比环境变量安全）
+        import gh_creds
+        c = gh_creds.load()
+        if c:
+            pat, repo = (pat or c[0]), (repo or c[1])
+
+    if not repo or not pat:
+        print('未配置 GitHub 凭据，跳过推送（本地签到不受影响）。')
+        print('启用方法：python gh_creds.py --pat <令牌> --repo <owner/repo>')
         return 0
 
     try:
@@ -78,7 +86,7 @@ def main() -> int:
         return 2
     print(f'token 来源：{source}')
 
-    code, body = gh('GET', f'/repos/{args.repo}/actions/secrets/public-key', args.pat)
+    code, body = gh('GET', f'/repos/{repo}/actions/secrets/public-key', pat)
     if code != 200:
         print(f'读取仓库公钥失败 http={code}: {str(body)[:300]}')
         return 3
@@ -87,10 +95,10 @@ def main() -> int:
     sealed = SealedBox(PublicKey(base64.b64decode(key_b64)))
     encrypted = base64.b64encode(sealed.encrypt(token.encode())).decode()
 
-    code, body = gh('PUT', f'/repos/{args.repo}/actions/secrets/{SECRET_NAME}', args.pat,
+    code, body = gh('PUT', f'/repos/{repo}/actions/secrets/{SECRET_NAME}', pat,
                     {'encrypted_value': encrypted, 'key_id': key_id})
     if code in (201, 204):
-        print(f'✅ 已把最新 token 写入 {args.repo} 的 Secret {SECRET_NAME}，云端签到已续期。')
+        print(f'✅ 已把最新 token 写入 {repo} 的 Secret {SECRET_NAME}，云端签到已续期。')
         return 0
     print(f'写入 Secret 失败 http={code}: {str(body)[:300]}')
     return 3
