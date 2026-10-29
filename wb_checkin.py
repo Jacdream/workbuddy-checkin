@@ -57,6 +57,16 @@ def cache_dir() -> str:
 
 TOKEN_CACHE = os.path.join(cache_dir(), 'token.bin')
 LOG_FILE = os.path.join(cache_dir(), 'checkin.log')
+SUCCESS_MARK = os.path.join(cache_dir(), 'last_success.dat')
+
+
+def record_success() -> None:
+    """记录最近一次成功签到的日期，供告警逻辑判断是否真的断签。"""
+    try:
+        with open(SUCCESS_MARK, 'w', encoding='utf-8') as f:
+            f.write(datetime.now().strftime('%Y-%m-%d'))
+    except OSError:
+        pass
 
 
 def echo(text: str) -> None:
@@ -276,6 +286,7 @@ def main() -> int:
 
     if data.get('today_checked_in'):
         log(f'✅ 今天已签到（连续 {streak} 天，今日 +{credit} 积分），无需重复领取。')
+        record_success()
         out({'ok': True, 'action': 'skip_already_signed', 'streak_days': streak,
              'today_credit': credit, 'checked_in': True})
         return 0
@@ -293,12 +304,14 @@ def main() -> int:
         d = (body or {}).get('data') or {}
         log(f'🎉 签到成功！+{d.get("today_credit", credit)} 积分，'
             f'连续 {d.get("streak_days", streak)} 天。')
+        record_success()
         out({'ok': True, 'action': 'clicked', 'streak_days': d.get('streak_days', streak),
              'today_credit': d.get('today_credit', credit), 'checked_in': True})
         return 0
 
     if bcode == 10001 or '已签到' in msg:
         log(f'✅ 今天已签到（{msg}），无需重复领取。')
+        record_success()
         out({'ok': True, 'action': 'skip_already_signed', 'msg': msg,
              'streak_days': streak, 'checked_in': True})
         return 0
