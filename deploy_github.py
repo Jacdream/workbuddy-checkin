@@ -22,6 +22,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -110,16 +111,17 @@ def main() -> int:
     ok = fail = 0
     for rel, full in files:
         raw = open(full, 'rb').read()
-        # 先看远端是否已存在（拿 sha 才能更新）
+        # 文件名可能含中文，URL 里必须百分号编码
+        qrel = urllib.parse.quote(rel, safe='/')
         payload = {
             'message': f'add {rel}',
             'content': base64.b64encode(raw).decode(),
         }
-        code, exist = gh('GET', f'/repos/{repo_full}/contents/{rel}', args.pat)
+        code, exist = gh('GET', f'/repos/{repo_full}/contents/{qrel}', args.pat)
         if code == 200 and isinstance(exist, dict) and exist.get('sha'):
             payload['sha'] = exist['sha']
             payload['message'] = f'update {rel}'
-        code, res = gh('PUT', f'/repos/{repo_full}/contents/{rel}', args.pat, payload)
+        code, res = gh('PUT', f'/repos/{repo_full}/contents/{qrel}', args.pat, payload)
         if code in (200, 201):
             ok += 1
             print(f'  ↑ {rel}')
