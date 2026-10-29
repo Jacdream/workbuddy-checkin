@@ -1,14 +1,25 @@
 name: WorkBuddy 每日签到
 
 # 电脑关机也会在 GitHub 云端自动领取积分
+#
+# 为什么是三个时间点：
+#   GitHub 的 schedule 是「尽力而为」——高负载时可能延迟 5~30 分钟，
+#   甚至整天直接跳过且不报错。签到脚本是幂等的（先查后签），
+#   多跑几次只是多花 20 秒机器时间，代价极小，却能把「漏签」概率压到接近 0。
+#   分钟数刻意避开 00/30（整点、半点是最拥挤的时段），选 13。
 on:
   schedule:
-    # GitHub 用 UTC，01:30 UTC = 北京时间 09:30
-    - cron: '30 1 * * *'
-  workflow_dispatch: {}   # 支持手动点一下立即运行
+    - cron: '13 1 * * *'    # 北京 09:13  （主）
+    - cron: '13 4 * * *'    # 北京 12:13  （兜底 1）
+    - cron: '13 12 * * *'   # 北京 20:13  （兜底 2）
+  workflow_dispatch: {}     # 支持手动点一下立即运行
 
 permissions:
   contents: read
+
+concurrency:
+  group: wb-checkin
+  cancel-in-progress: false
 
 jobs:
   checkin:
@@ -21,6 +32,15 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: 检查凭据是否配置
+        env:
+          WB_TOKEN: ${{ secrets.WB_TOKEN }}
+        run: |
+          if [ -z "$WB_TOKEN" ]; then
+            echo "::error::Secret WB_TOKEN 为空，请在本机运行 run_all.py 或在仓库 Settings→Secrets 里配置"
+            exit 1
+          fi
+
       - name: 执行签到
         env:
           WB_TOKEN: ${{ secrets.WB_TOKEN }}
@@ -31,6 +51,7 @@ jobs:
         run: |
           {
             echo "## WorkBuddy 签到结果"
+            echo "- 触发方式：\`${{ github.event_name }}\` / \`${{ github.event.schedule || '-' }}\`"
             echo '```'
             tail -20 ~/.local/share/wbcheckin/checkin.log 2>/dev/null || echo "无日志"
             echo '```'
