@@ -32,12 +32,12 @@ if ($Uninstall) {
     return
 }
 
-$script = Join-Path $PSScriptRoot 'wb_checkin.py'
+$script = Join-Path $PSScriptRoot 'run_all.py'
 if (-not (Test-Path $script)) { throw "找不到脚本: $script" }
 if (-not (Test-Path $Python)) { throw "找不到 pythonw.exe: $Python（可用 -Python 参数指定）" }
 
 $action = New-ScheduledTaskAction -Execute $Python `
-    -Argument "`"$script`" --quiet" -WorkingDirectory $PSScriptRoot
+    -Argument "`"$script`"" -WorkingDirectory $PSScriptRoot
 
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
