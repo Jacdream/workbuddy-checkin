@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""每日任务总入口：本机签到 + （可选）把新 token 推送到 GitHub Secret。
+"""每日任务总入口：本机签到 + 续期 GitHub Secret + 断签告警。
 
-计划任务调用这个脚本即可，两步都跑：
-  1. wb_checkin.py            —— 本机自动签到（幂等）
-  2. push_token_to_github.py  —— 有 GitHub 凭据时，把当前 token 续期到 Secret，
-                                 保证电脑关机时云端也能签到
+设计原则：**低噪音**。单次失败不打扰你（缓存 token 还能顶 30 天），
+只有真的连续两天没签到成功才弹通知 —— 那才是需要你动手的时刻。
 
-每步的结果都会写进 %LOCALAPPDATA%\\wbcheckin\\run_all.log，方便事后排查。
+每步结果都写进 %LOCALAPPDATA%\\wbcheckin\\run_all.log。
 """
 
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
@@ -23,6 +21,8 @@ LOG_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~/.
                        'wbcheckin')
 os.makedirs(LOG_DIR, exist_ok=True)
 LOG = os.path.join(LOG_DIR, 'run_all.log')
+SUCCESS_MARK = os.path.join(LOG_DIR, 'last_success.dat')
+NOTIFY_PS1 = os.path.join(HERE, 'notify.ps1')
 
 
 def note(msg: str) -> None:
@@ -34,6 +34,31 @@ def note(msg: str) -> None:
             f.write(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] {msg}\n')
     except OSError:
         pass
+
+
+def notify(title: str, message: str) -> None:
+    """弹一个 Windows 系统通知。失败不影响主流程。"""
+    if not os.path.exists(NOTIFY_PS1):
+        note(f'通知脚本缺失: {NOTIFY_PS1}')
+        return
+    try:
+        subprocess.run(
+            ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', NOTIFY_PS1,
+             '-Title', title, '-Message', message],
+            timeout=40, creationflags=CREATE_NO_WINDOW,
+            capture_output=True, text=True, errors='replace')
+        note(f'已发送系统通知: {title} | {message}')
+    except Exception as e:
+        note(f'通知发送异常: {type(e).__name__}: {e}')
+
+
+def days_since_success() -> int:
+    try:
+        with open(SUCCESS_MARK, encoding='utf-8') as f:
+            last = datetime.strptime(f.read().strip()[:10], '%Y-%m-%d').date()
+        return (date.today() - last).days
+    except Exception:
+        return 999
 
 
 def run(script: str, *args: str) -> int:
@@ -71,11 +96,33 @@ def has_gh_creds() -> bool:
 
 
 def main() -> int:
+    if '--test-notify' in sys.argv:
+        notify('WorkBuddy 签到告警测试', '如果你看到这条通知，说明告警通道正常。')
+        note('=== 测试通知已发送 ===')
+        print('测试通知已发送')
+        return 0
+
     note(f'=== 开始 (python={PY}) ===')
     rc = run('wb_checkin.py', '--quiet')
-    # token 续期失败不影响本地签到结果
-    if has_gh_creds():
+
+    # 关键：只有签到成功才续期 Secret。
+    # 否则一次凭据失效就会把坏 token 推上云端，把小故障放大成两边都签不了。
+    if rc == 0 and has_gh_creds():
         run('push_token_to_github.py')
+    elif rc != 0:
+        note('签到未成功，跳过 Secret 续期（避免把失效凭据推到云端）')
+
+    gap = days_since_success()
+    if rc == 0:
+        note(f'签到成功，距上次成功 {gap} 天')
+    elif gap >= 2:
+        # 真的断签了，必须让人知道
+        notify('WorkBuddy 已连续 %d 天没签到成功' % gap,
+               '可能是客户端未登录或 token 失效。打开 WorkBuddy 登录后运行 run_all.py 即可恢复。')
+    else:
+        # 单次失败不打扰：缓存 token 仍可支撑后续运行
+        note(f'本次失败（rc={rc}），距上次成功 {gap} 天，暂不告警')
+
     note(f'=== 结束 rc={rc} ===')
     return rc
 
