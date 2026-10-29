@@ -52,6 +52,20 @@
 - 看日志：`Get-Content "$env:LOCALAPPDATA\wbcheckin\run_all.log" -Tail 10`
 - 卸载：`powershell -ExecutionPolicy Bypass -File .\install_tasks.ps1 -Uninstall`
 
+### 异常告警（低噪音设计）
+
+单次失败**不打扰你**——缓存 token 还能顶 30 天，多数失败下次自己就好了。
+只有真的连续 2 天以上没签到成功，才弹 Windows 系统通知：
+
+- 触发条件：本次失败 **且** 距上次成功 ≥ 2 天
+- 通知标题：`WorkBuddy 已连续 N 天没签到成功`
+- 同时写进 `run_all.log`，方便回查
+
+测试告警通道是否可用：`python run_all.py --test-notify`
+
+> 另一条安全规则：**签到失败时绝不续期 Secret**。
+> 否则一次凭据失效就会把坏 token 推上云端，把小故障放大成"本机和云端全废"。
+
 ---
 
 ## 方案二：关机也能领（GitHub Actions，已部署）
@@ -87,6 +101,7 @@ python gh_creds.py --clear                           # 删除
 | 立即跑一次 | 仓库 `Actions` → `WorkBuddy 每日签到` → `Run workflow` |
 | 换令牌 | 新建 PAT，再 `python gh_creds.py --pat <新令牌> --repo <仓库>` |
 | 超 30 天没开机 | 云端 401（GitHub 会发失败邮件），开机跑一次 `run_all.py` 即恢复 |
+| 测试告警通道 | `python run_all.py --test-notify`，屏幕上应弹出系统通知 |
 | 彻底停用 | 本机 `install_tasks.ps1 -Uninstall`；GitHub 删仓库或 Disable workflow |
 
 ### 重新部署
@@ -111,7 +126,8 @@ python deploy_github.py --pat <repo+workflow 权限的令牌>
 | 6 | PAT 泄露 | 可改 workflow 窃 token | 已迁到 DPAPI；令牌曾在对话中明文出现，建议轮换一次 |
 | 7 | 平台风控 / 条款 | 理论上有判定违规风险 | 脚本只做「查状态 + 签到」，无扣分、无批量、无多账号 |
 | 8 | Actions 额度 | 私有仓库消耗免费分钟 | 约 45 分钟/月，免费额度 2000 分钟/月，可忽略 |
-| 9 | 本地失败无主动告警 | 可能几天后才发现 | 看 `run_all.log`；云端失败 GitHub 默认会发邮件 |
+| 9 | 本地失败无主动告警 | 可能几天后才发现 | ✅ 已加：断签 ≥2 天才弹系统通知（`--test-notify` 可自测） |
+| 10 | 失败时误推坏 token | 本机失效连带云端失效 | ✅ 已修：签到未成功时跳过续期（已实测） |
 
 ---
 
@@ -120,7 +136,8 @@ python deploy_github.py --pat <repo+workflow 权限的令牌>
 | 文件 | 作用 |
 |---|---|
 | `wb_checkin.py` | 主程序：取凭据 → 查状态 → 签到（幂等 + 白名单） |
-| `run_all.py` | 计划任务入口：签到 + 续期，并记录链路诊断日志 |
+| `run_all.py` | 计划任务入口：签到 + 续期 + 断签告警，记录链路诊断日志 |
+| `notify.ps1` | 弹 Windows 系统通知（Toast，失败时兜底用气泡提示） |
 | `harvest_token.py` | 从运行中的客户端进程内存读取 token（只读、仅本机） |
 | `gh_creds.py` | GitHub 令牌的 DPAPI 加密存取 |
 | `install_tasks.ps1` | 注册 / 卸载计划任务，自动探测 Python 路径 |
