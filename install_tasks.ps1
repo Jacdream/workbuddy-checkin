@@ -16,7 +16,7 @@
 #>
 param(
     [switch]$Uninstall,
-    [string]$Python = "C:\Users\daier\.workbuddy\binaries\python\versions\3.13.12\pythonw.exe"
+    [string]$Python = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +34,29 @@ if ($Uninstall) {
 
 $script = Join-Path $PSScriptRoot 'run_all.py'
 if (-not (Test-Path $script)) { throw "找不到脚本: $script" }
-if (-not (Test-Path $Python)) { throw "找不到 pythonw.exe: $Python（可用 -Python 参数指定）" }
+
+# 自动探测 pythonw.exe：WorkBuddy 升级可能改变 Python 版本目录，不能写死路径
+if (-not $Python) {
+    $verRoot = Join-Path $env:USERPROFILE '.workbuddy\binaries\python\versions'
+    if (Test-Path $verRoot) {
+        $dirs = Get-ChildItem $verRoot -Directory -ErrorAction SilentlyContinue |
+                Sort-Object { try { [version]$_.Name } catch { [version]'0.0' } } -Descending
+        foreach ($d in $dirs) {
+            $cand = Join-Path $d.FullName 'pythonw.exe'
+            if (Test-Path $cand) { $Python = $cand; break }
+        }
+    }
+}
+if (-not $Python) {
+    $cmd = Get-Command pythonw.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $Python = $cmd.Source }
+}
+if (-not $Python -or -not (Test-Path $Python)) {
+    $cmd = Get-Command python.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $Python = $cmd.Source }
+}
+if (-not $Python -or -not (Test-Path $Python)) { throw "找不到 pythonw.exe，请用 -Python 参数手动指定" }
+Write-Host "使用解释器: $Python" -ForegroundColor DarkGray
 
 $action = New-ScheduledTaskAction -Execute $Python `
     -Argument "`"$script`"" -WorkingDirectory $PSScriptRoot
