@@ -99,10 +99,28 @@ python gh_creds.py --clear                           # 删除
 | 日常 | 正常开机即可，全自动 |
 | 改签到时间 | 改 `checkin.yml` 的 cron（UTC，北京时间 −8h；`09:13 北京` = `13 1 * * *`） |
 | 立即跑一次 | 仓库 `Actions` → `WorkBuddy 每日签到` → `Run workflow` |
-| 换令牌 | 新建 PAT，再 `python gh_creds.py --pat <新令牌> --repo <仓库>` |
+| 换令牌 | 见下方「轮换令牌」，或直接 `python rotate_token.py --pat <新令牌>` |
 | 超 30 天没开机 | 云端 401（GitHub 会发失败邮件），开机跑一次 `run_all.py` 即恢复 |
 | 测试告警通道 | `python run_all.py --test-notify`，屏幕上应弹出系统通知 |
 | 彻底停用 | 本机 `install_tasks.ps1 -Uninstall`；GitHub 删仓库或 Disable workflow |
+
+### 轮换令牌（建议定期做）
+
+顺序很重要：**先建新令牌并验证可用，再删旧的**。反过来会出现"新的还没生效、旧的已经作废"的尴尬。
+
+1. 打开 https://github.com/settings/tokens/new?scopes=repo,workflow&description=wb-checkin-2
+   （这个链接已经预填好 `repo` + `workflow` 两项权限）
+2. 有效期选 **90 days**，点页面底部 **Generate token**，复制出现的 `ghp_...`（只显示这一次）
+3. 本机执行：
+
+   ```powershell
+   python rotate_token.py --pat ghp_你刚复制的令牌
+   ```
+
+   脚本会：校验身份与权限 → 验证能读到仓库 → 加密保存覆盖旧令牌 → 用新令牌刷新一次 Secret。
+4. 上面全部 ✅ 之后，回到 https://github.com/settings/tokens ，把**旧的那条**（创建时间较早、备注含 `wb-checkin`）点 **Delete**。
+
+> 90 天到期前换一次即可。忘记换也没事：到期后云端会 401，GitHub 会给仓库主发失败邮件，本机断签 ≥2 天也会弹系统通知。
 
 ### 重新部署
 
