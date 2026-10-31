@@ -23,6 +23,7 @@ import argparse
 import base64
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -73,12 +74,32 @@ def main() -> int:
         print('启用方法：python gh_creds.py --pat <令牌> --repo <owner/repo>')
         return 0
 
+    PublicKey = SealedBox = None
     try:
         from nacl.public import PublicKey, SealedBox
     except ImportError:
-        print('缺少依赖 PyNaCl，请先执行：')
-        print('  python -m pip install pynacl')
-        return 1
+        # WorkBuddy 自带的 python 升级、或换了运行环境之后，第三方包可能丢失。
+        # 这里自己补装一次，别让云端续期无声无息地停掉。
+        print('缺少 PyNaCl，尝试自动安装...')
+        try:
+            p = subprocess.run(
+                [sys.executable, '-m', 'pip', 'install', 'pynacl',
+                 '--disable-pip-version-check', '--no-input', '-q'],
+                capture_output=True, text=True, timeout=240,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            detail = ((p.stdout or '') + (p.stderr or '')).strip().splitlines()[-2:]
+            print(f'pip rc={p.returncode} {detail}')
+        except Exception as e:
+            print(f'自动安装异常: {type(e).__name__}: {e}')
+        try:
+            import importlib
+            importlib.invalidate_caches()
+            from nacl.public import PublicKey, SealedBox  # noqa: F811
+            print('PyNaCl 已自动补齐。')
+        except ImportError:
+            print('自动安装 PyNaCl 失败，本次跳过云端续期（本地签到不受影响）。')
+            print('手动修复：%s -m pip install pynacl' % sys.executable)
+            return 1
 
     token, source = resolve_token(None, no_harvest=False)
     if not token:
