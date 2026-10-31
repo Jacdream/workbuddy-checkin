@@ -107,10 +107,15 @@ def main() -> int:
 
     # 关键：只有签到成功才续期 Secret。
     # 否则一次凭据失效就会把坏 token 推上云端，把小故障放大成两边都签不了。
-    if rc == 0 and has_gh_creds():
-        run('push_token_to_github.py')
+    if has_gh_creds():
+        if rc == 0:
+            run('push_token_to_github.py')
+        else:
+            note('签到未成功，跳过 Secret 续期（避免把失效凭据推到云端）')
+        # 保活和签到成败无关：定时任务被停用是另一条独立的失败路径
+        run('repo_keepalive.py')
     elif rc != 0:
-        note('签到未成功，跳过 Secret 续期（避免把失效凭据推到云端）')
+        note('签到未成功，且没有 GitHub 凭据，云端续期无从谈起')
 
     gap = days_since_success()
     if rc == 0:
