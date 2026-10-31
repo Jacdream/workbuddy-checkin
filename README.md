@@ -2,20 +2,25 @@
 
 一套完整的自动签到方案：**开机自动领** + **关机也能领**（GitHub 云端）。
 
-## 当前状态：已部署并加固（2026-10-29）
+## 当前状态：已部署并加固（2026-10-31 更新）
 
 | 项目 | 状态 |
 |---|---|
 | 本机计划任务 | ✅ `WorkBuddy签到-登录时`、`WorkBuddy签到-每日 09:30`，实测结果码 0 |
 | GitHub 私有仓库 | ✅ https://github.com/Jacdream/workbuddy-checkin |
-| Actions 定时 | ✅ 每天 **3 个时间点**兜底：北京 09:13 / 12:13 / 20:13 |
-| Secret `WB_TOKEN` | ✅ 已写入，续期实测通过 |
-| 云端运行 | ✅ 连续 3 次 success |
-| 本机签到实测 | ✅ 连续 4 天，今日 +100 积分 |
+| Actions 定时 | ✅ 每天 **6 个时间点**兜底，每 4 小时一次 |
+| Secret `WB_TOKEN` | ✅ 已写入，2026-10-31 续期实测通过 |
+| 云端运行 | ✅ 最近多次 success |
+| 本机签到实测 | ✅ 连续 6 天，今日 +100 积分 |
+| 令牌寿命 | ✅ 2026-12-28 到期，剩 58 天 |
+| 体检机制 | ✅ 每次运行自动体检云端、Secret、令牌三项 |
 
-> 为什么是 3 个时间点：GitHub 的 `schedule` 是「尽力而为」，高负载时可能延迟 5~30 分钟，
-> 甚至整天直接跳过且不报错。脚本是幂等的（先查后签），多跑几次只多花 20 秒机器时间，
-> 却能把漏签概率压到接近 0。分钟数刻意避开 00/30（整点与半点是最拥挤的时段）。
+> 为什么排 6 个时间点：GitHub 的 `schedule` 只是「尽力而为」。实测延迟经常超过 5 小时，
+> 偶尔整天跳过而且不报错。脚本是幂等的（先查后签），多跑几次只多花二十秒机器时间，
+> 却能把漏签概率压到接近 0。分钟数刻意避开 00 和 30，那两个时刻最拥挤。
+>
+> 为什么要保活：仓库连续 60 天没有提交，GitHub 会自动停用定时任务，而且不通知。
+> 所以每月 1 号 workflow 自动提交一个时间戳文件，让定时任务一直活着。
 
 ---
 
@@ -72,15 +77,28 @@
 
 ### token 自动续期机制
 
-登录态 JWT 约 30 天过期，所以设计成自愈：
+登录态 JWT 实测寿命约 58 天（本次令牌 2026-12-28 到期），所以设计成自愈：
 
 ```
 每次开机 / 每天 09:30  →  本机签到  →  PyNaCl sealed box 加密当前 token
                                     →  PUT 到仓库 Actions Secret（WB_TOKEN）
-GitHub 每天 3 个时间点  →  读 Secret  →  签到（幂等，重复跑自动跳过）
+GitHub 每天 6 个时间点  →  读 Secret  →  签到（幂等，重复跑自动跳过）
 ```
 
-只要**每 30 天内开过一次机**，云端凭据就一直是新鲜的。
+只要**每 40 天内开过一次机**，云端凭据就一直是新鲜的。缺 PyNaCl 时脚本会自己装一次，
+不会像 10-30 到 10-31 那样静默断掉三天。
+
+### 三道防线各管一件事
+
+| 防线 | 防的问题 | 出问题时的现象 |
+|---|---|---|
+| 本机计划任务 | 日常签到 | 日志里直接看到 |
+| GitHub Actions | 关机期间兜底 | 体检报「云端签到已失灵」 |
+| 本机体检 | 上面的防线悄悄失灵 | 系统通知弹出来 |
+
+体检（`health_check.py`）每次运行都做，只看三件事：云端最近一次成功距今多久、
+Secret 多久没更新、令牌还剩几天。同一个问题不会天天弹窗，出事了 12 小时提醒一次，
+一般提醒 72 小时一次。
 
 ### GitHub 凭据管理
 
@@ -100,7 +118,8 @@ python gh_creds.py --clear                           # 删除
 | 改签到时间 | 改 `checkin.yml` 的 cron（UTC，北京时间 −8h；`09:13 北京` = `13 1 * * *`） |
 | 立即跑一次 | 仓库 `Actions` → `WorkBuddy 每日签到` → `Run workflow` |
 | 换令牌 | 见下方「轮换令牌」，或直接 `python rotate_token.py --pat <新令牌>` |
-| 超 30 天没开机 | 云端 401（GitHub 会发失败邮件），开机跑一次 `run_all.py` 即恢复 |
+| 超 40 天没开机 | 云端 401（GitHub 会发失败邮件），开机跑一次 `run_all.py` 即恢复 |
+| 看体检结论 | `python health_check.py`，详细数据在 `%LOCALAPPDATA%\wbcheckin\health.json` |
 | 测试告警通道 | `python run_all.py --test-notify`，屏幕上应弹出系统通知 |
 | 彻底停用 | 本机 `install_tasks.ps1 -Uninstall`；GitHub 删仓库或 Disable workflow |
 
@@ -154,14 +173,16 @@ python deploy_github.py --pat <repo+workflow 权限的令牌>
 | 文件 | 作用 |
 |---|---|
 | `wb_checkin.py` | 主程序：取凭据 → 查状态 → 签到（幂等 + 白名单） |
-| `run_all.py` | 计划任务入口：签到 + 续期 + 断签告警，记录链路诊断日志 |
+| `run_all.py` | 计划任务入口：签到 + 续期 + 保活 + 体检，记录全流程日志 |
+| `health_check.py` | 体检：云端运行状态、Secret 新鲜度、令牌剩余寿命 |
+| `repo_keepalive.py` | 保活：距上次提交超 25 天就补一次，防止定时任务被停用 |
 | `notify.ps1` | 弹 Windows 系统通知（Toast，失败时兜底用气泡提示） |
 | `harvest_token.py` | 从运行中的客户端进程内存读取 token（只读、仅本机） |
 | `gh_creds.py` | GitHub 令牌的 DPAPI 加密存取 |
 | `install_tasks.ps1` | 注册 / 卸载计划任务，自动探测 Python 路径 |
-| `push_token_to_github.py` | 把最新 token 加密写入 Actions Secret |
+| `push_token_to_github.py` | 把最新 token 加密写入 Actions Secret（缺 PyNaCl 会自己装） |
 | `deploy_github.py` | 一键部署：建库 + 上传 + 写 Secret + 触发验证 |
-| `.github/workflows/checkin.yml` | 云端定时签到 |
+| `.github/workflows/checkin.yml` | 云端定时签到，6 个时间点 + 失败重试 |
 
 ---
 
