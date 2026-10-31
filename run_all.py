@@ -123,6 +123,10 @@ def main() -> int:
         # 单次失败不打扰：缓存 token 仍可支撑后续运行
         note(f'本次失败（rc={rc}），距上次成功 {gap} 天，暂不告警')
 
+    # 顺手体检：云端是否还在跑、Secret 是否新鲜、令牌还剩多少天。
+    # 体检结果不影响本脚本的返回码，签到本身成功就算成功。
+    run('health_check.py', '--quiet')
+
     note(f'=== 结束 rc={rc} ===')
     return rc
 
