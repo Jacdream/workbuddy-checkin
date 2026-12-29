@@ -3,9 +3,10 @@
     注册 / 卸载 "WorkBuddy 自动签到" 的计划任务（方案一：本机开机自动领取）
 
 .DESCRIPTION
-    会创建两个任务：
-      1) WorkBuddy签到-登录时   登录 Windows 后 1 分钟执行一次
-      2) WorkBuddy签到-每日     每天 09:30 执行（错过时间会自动补跑，失败重试 3 次）
+    会创建三个任务：
+      1) WorkBuddy签到-登录时     登录 Windows 后 1 分钟执行一次
+      2) WorkBuddy签到-每日       每天 09:30 执行（错过时间会自动补跑，失败重试）
+      3) WorkBuddy签到-补签兜底   每两小时检查一次，当天没签上就当场补签
 
 .PARAMETER Uninstall
     删除上面两个任务
@@ -20,7 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$taskNames = @('WorkBuddy签到-登录时', 'WorkBuddy签到-每日')
+$taskNames = @('WorkBuddy签到-登录时', 'WorkBuddy签到-每日', 'WorkBuddy签到-补签兜底')
 
 if ($Uninstall) {
     foreach ($n in $taskNames) {
@@ -81,6 +82,17 @@ Register-ScheduledTask -TaskName 'WorkBuddy签到-每日' -Action $action -Trigg
 Write-Host "已创建: WorkBuddy签到-每日（每天 09:30，错过会自动补跑）" -ForegroundColor Green
 
 Write-Host ''
+# 3) 每两小时补签兜底：当天已签到就立即退出，没签上就当场补签
+$hourlyAction = New-ScheduledTaskAction -Execute $Python `
+    -Argument "`"$script`" --if-not-signed" -WorkingDirectory $PSScriptRoot
+$hourlyTriggers = @()
+foreach ($h in @(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23)) {
+    $hourlyTriggers += New-ScheduledTaskTrigger -Daily -At ('{0:D2}:00' -f $h)
+}
+Register-ScheduledTask -TaskName 'WorkBuddy签到-补签兜底' -Action $hourlyAction -Trigger $hourlyTriggers `
+    -Settings $settings -Description '每两小时检查一次，当天未签到则自动补签' -Force | Out-Null
+Write-Host '已创建: WorkBuddy签到-补签兜底（每两小时，已签到秒退）' -ForegroundColor Green
+
 Write-Host '现在可以立即测试一次：' -ForegroundColor Cyan
 Write-Host "  Start-ScheduledTask -TaskName 'WorkBuddy签到-每日'"
 Write-Host "  然后看日志: $env:LOCALAPPDATA\wbcheckin\checkin.log"
