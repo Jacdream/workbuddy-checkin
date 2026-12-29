@@ -106,8 +106,16 @@ def gh(path: str, pat: str):
         GH_API + path,
         headers={'Authorization': 'Bearer ' + pat, 'User-Agent': 'wb-health',
                  'Accept': 'application/vnd.github+json'})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+    last = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except Exception as e:
+            last = e
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+    raise last
 
 
 def hours_ago(dt: datetime) -> float:
