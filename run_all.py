@@ -8,9 +8,11 @@
 每步结果都写进 %LOCALAPPDATA%\\wbcheckin\\run_all.log。
 """
 
+import json
 import os
 import subprocess
 import sys
+import time
 from datetime import date, datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -79,6 +81,28 @@ def run(script: str, *args: str) -> int:
         return 99
 
 
+def run_check_json() -> tuple[int, dict | None]:
+    """跑一次 wb_checkin.py --json，拿到机器可读的签到状态。"""
+    cmd = [PY, os.path.join(HERE, 'wb_checkin.py'), '--json']
+    env = os.environ.copy()
+    env['PYTHONIOENCODING'] = 'utf-8'
+    try:
+        p = subprocess.run(cmd, cwd=HERE, timeout=180,
+                           creationflags=CREATE_NO_WINDOW,
+                           capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', env=env)
+        payload = None
+        for line in (p.stdout or '').splitlines():
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                pass
+        return p.returncode, payload
+    except Exception as e:
+        note(f'签到检查异常: {type(e).__name__}: {e}')
+        return 99, None
+
+
 def has_gh_creds() -> bool:
     if os.environ.get('GH_PAT') and os.environ.get('GH_REPO'):
         note('GitHub 凭据来源: 环境变量')
@@ -103,7 +127,22 @@ def main() -> int:
         return 0
 
     note(f'=== 开始 (python={PY}) ===')
+    if '--if-not-signed' in sys.argv:
+        rc, payload = run_check_json()
+        if rc == 0 and payload and payload.get('checked_in') and payload.get('action') != 'clicked':
+            note(f'兜底巡检：今天已签到（连续 {payload.get("streak_days")} 天），无需继续。')
+            return 0
+        if rc == 0 and payload and payload.get('action') == 'clicked':
+            note('兜底巡检：刚才已补签成功，继续续期云端凭据并体检。')
+        else:
+            note(f'兜底巡检：今天尚未签到或检查异常（rc={rc}），转入完整流程。')
+
     rc = run('wb_checkin.py', '--quiet')
+    if rc != 0:
+        # 客户端可能刚启动，内存里的令牌还没就绪；隔一会儿再试一次
+        note('首次签到未成功，15 秒后重试一次。')
+        time.sleep(15)
+        rc = run('wb_checkin.py', '--quiet')
 
     # 关键：只有签到成功才续期 Secret。
     # 否则一次凭据失效就会把坏 token 推上云端，把小故障放大成两边都签不了。
