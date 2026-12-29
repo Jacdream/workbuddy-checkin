@@ -175,7 +175,7 @@ def token_usable(token: str | None, min_hours: int = 2) -> bool:
 
 # ---------------------------------------------------------------- HTTP
 
-def api(path: str, token: str, timeout: int = 25) -> tuple[int, dict | str]:
+def api(path: str, token: str, timeout: int = 25, retries: int = 3) -> tuple[int, dict | str]:
     if path not in ALLOWED_PATHS:
         raise SystemExit(f'拒绝访问未授权接口: {path}')
     if any(w in path.lower() for w in FORBIDDEN_WORDS):
@@ -188,24 +188,53 @@ def api(path: str, token: str, timeout: int = 25) -> tuple[int, dict | str]:
         'Accept': 'application/json',
         'User-Agent': UA,
     })
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            body = r.read().decode('utf-8', 'replace')
-            try:
-                return r.status, json.loads(body)
-            except json.JSONDecodeError:
-                return r.status, body
-    except urllib.error.HTTPError as e:
-        body = e.read().decode('utf-8', 'replace')
+    # 签到接口是幂等的，网络闪断或服务端 5xx 时重试安全；401/400 直接返回。
+    last: tuple[int, dict | str] = (0, 'no attempt')
+    for attempt in range(retries):
         try:
-            return e.code, json.loads(body)
-        except json.JSONDecodeError:
-            return e.code, body
-    except Exception as e:  # 网络异常
-        return 0, f'{type(e).__name__}: {e}'
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                body = r.read().decode('utf-8', 'replace')
+                try:
+                    return r.status, json.loads(body)
+                except json.JSONDecodeError:
+                    return r.status, body
+        except urllib.error.HTTPError as e:
+            body = e.read().decode('utf-8', 'replace')
+            try:
+                parsed = json.loads(body)
+            except json.JSONDecodeError:
+                parsed = body
+            last = (e.code, parsed)
+            if e.code < 500 or attempt == retries - 1:
+                return last
+        except Exception as e:  # 网络异常
+            last = (0, f'{type(e).__name__}: {e}')
+            if attempt == retries - 1:
+                return last
+        time.sleep(1.5 * (attempt + 1))
+    return last
 
 
 # ---------------------------------------------------------------- 凭据解析
+
+def fresh_token_from_memory() -> str | None:
+    """从运行中的客户端进程内存取令牌，并用状态接口逐个校验。"""
+    try:
+        sys.path.insert(0, APP_DIR)
+        import harvest_token
+        toks = harvest_token.harvest()
+    except Exception as e:
+        log(f'内存抓取失败: {type(e).__name__}: {e}')
+        return None
+    for t in toks:
+        if not token_usable(t, min_hours=0):
+            continue
+        code, body = api(PATH_STATUS, t)
+        if code == 200 and isinstance(body, dict) and body.get('code') == 0:
+            save_token_cache(t)
+            return t
+    return None
+
 
 def resolve_token(cli_token: str | None, no_harvest: bool) -> tuple[str | None, str]:
     if cli_token:
@@ -219,21 +248,9 @@ def resolve_token(cli_token: str | None, no_harvest: bool) -> tuple[str | None, 
         return cached, '本地加密缓存'
 
     if not no_harvest:
-        try:
-            sys.path.insert(0, APP_DIR)
-            import harvest_token  # 延迟导入，Linux 上也能跑
-            toks = harvest_token.harvest()
-        except Exception as e:
-            log(f'内存抓取失败: {type(e).__name__}: {e}')
-            toks = []
-        # 逐个用状态接口验证，第一个 200 的就是当前有效凭据
-        for t in toks:
-            if not token_usable(t, min_hours=0):
-                continue
-            code, body = api(PATH_STATUS, t)
-            if code == 200 and isinstance(body, dict) and body.get('code') == 0:
-                save_token_cache(t)
-                return t, 'WorkBuddy 进程内存（已通过接口校验）'
+        fresh = fresh_token_from_memory()
+        if fresh:
+            return fresh, 'WorkBuddy 进程内存（已通过接口校验）'
 
     if token_usable(cached, min_hours=0):
         return cached, '本地加密缓存（即将过期）'
@@ -271,6 +288,15 @@ def main() -> int:
 
     # 第 1 步：查状态（幂等保护）
     code, body = api(PATH_STATUS, token)
+    if code == 401 and not args.token:
+        # 缓存或环境变量里的令牌可能已被服务端注销，重新从运行中的客户端内存取一次
+        log('缓存凭据已失效（401），重新从客户端内存获取新令牌。')
+        fresh = fresh_token_from_memory()
+        if fresh:
+            token, source = fresh, 'WorkBuddy 进程内存（401 后重新获取）'
+            if not args.quiet:
+                log(f'凭据来源：{source}')
+            code, body = api(PATH_STATUS, token)
     if code == 401:
         log('❌ 凭据已失效（401）。请在 WorkBuddy 客户端重新登录后重试。')
         out({'ok': False, 'error': '401', 'action': 'need_login'})
@@ -302,12 +328,21 @@ def main() -> int:
 
     if code == 200 and bcode == 0:
         d = (body or {}).get('data') or {}
-        log(f'🎉 签到成功！+{d.get("today_credit", credit)} 积分，'
-            f'连续 {d.get("streak_days", streak)} 天。')
-        record_success()
-        out({'ok': True, 'action': 'clicked', 'streak_days': d.get('streak_days', streak),
-             'today_credit': d.get('today_credit', credit), 'checked_in': True})
-        return 0
+        vcode, vbody = api(PATH_STATUS, token)
+        vdata = (vbody.get('data') or {}) if isinstance(vbody, dict) else {}
+        if vcode == 200 and vdata.get('today_checked_in'):
+            d = {**d, **vdata}
+            log(f'🎉 签到成功！+{d.get("today_credit", credit)} 积分，'
+                f'连续 {d.get("streak_days", streak)} 天（已二次确认到账）。')
+            record_success()
+            out({'ok': True, 'action': 'clicked', 'streak_days': d.get('streak_days', streak),
+                 'today_credit': d.get('today_credit', credit), 'checked_in': True,
+                 'total_credits': d.get('total_credits'), 'verified': True})
+            return 0
+        log(f'❌ 签到提交成功但状态未确认: http={vcode} body={str(vbody)[:300]}')
+        out({'ok': False, 'error': 'verify_failed', 'http': vcode,
+             'body': str(vbody)[:300], 'checked_in': False})
+        return 3
 
     if bcode == 10001 or '已签到' in msg:
         log(f'✅ 今天已签到（{msg}），无需重复领取。')
