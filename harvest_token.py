@@ -25,6 +25,10 @@ MEM_COMMIT = 0x1000
 PAGE_READABLE = (0x02, 0x04, 0x20, 0x40)
 PAGE_GUARD = 0x100
 
+# 客户端升级后主进程名可能变化（WorkBuddy.exe -> WorkBuddy-app.exe），
+# 因此不写死进程名，直接按前缀动态发现所有 WorkBuddy / CodeBuddy 进程。
+PROCESS_PREFIXES = ('workbuddy', 'codebuddy')
+
 # 匹配 RS256 / HS256 JWT（WorkBuddy 登录态是 RS256，长度 >1500）
 JWT_RE = re.compile(rb'eyJhbGciOi[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}')
 
@@ -111,10 +115,37 @@ def scan_pid(pid: int, max_region: int = 64 * 1024 * 1024) -> list[str]:
     return found
 
 
+def running_process_pids() -> list[int]:
+    """动态找出所有 WorkBuddy / CodeBuddy 相关进程，不依赖具体 exe 名称。"""
+    if not IS_WIN:
+        return []
+    try:
+        out = subprocess.run(
+            ['tasklist', '/FO', 'CSV', '/NH'],
+            capture_output=True, text=True, errors='replace', timeout=25,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        ).stdout
+    except Exception:
+        return []
+    pids: list[int] = []
+    for line in out.splitlines():
+        parts = [p.strip('"') for p in line.split('","')]
+        if len(parts) < 2:
+            continue
+        name = parts[0].lower()
+        if not any(name.startswith(p) for p in PROCESS_PREFIXES):
+            continue
+        try:
+            pids.append(int(parts[1]))
+        except ValueError:
+            pass
+    return pids
+
+
 def harvest() -> list[str]:
     """扫描所有 WorkBuddy 进程，返回去重后的 token 候选（长 token 优先）。"""
     seen: dict[str, int] = {}
-    for pid in pids_of():
+    for pid in running_process_pids():
         for t in scan_pid(pid):
             seen[t] = seen.get(t, 0) + 1
     # 真实登录态是 RS256 长 JWT，短的（如设备 JWT）排在后面
