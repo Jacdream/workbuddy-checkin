@@ -9,7 +9,7 @@
 需要的环境变量
 --------------
 GH_PAT   GitHub 细粒度令牌，仓库权限勾 "Secrets: Read and write"
-GH_REPO  owner/repo，例如 daier/my-checkin（必须是私有仓库）
+GH_REPO  owner/repo，例如 owner/my-checkin
 
 用法
 ----
